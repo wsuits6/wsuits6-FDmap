@@ -1,49 +1,53 @@
 # FD Map
 
+<p align="center">
+  <img src="./fd-map-logo.png" alt="FD Map logo" width="140" />
+</p>
+
 Visual frontend screen-mapping and inspection tool.
 
 FD Map scans an existing frontend application, captures real rendered screens (desktop and mobile), and generates a visual map of screen nodes connected by navigation relationships.
 
-## What it does
+## How it works
 
-- Captures actual browser-rendered screenshots with Playwright
-- Organizes screens into a visual map
-- Shows desktop and mobile captures
-- Draws navigation arrows from configured/discovered route links
-- Opens full-page screenshot previews for inspection
+1. **Configure** routes in `fdmap.config.json` (base URL + route list + optional connections).
+2. **Scan** with Playwright: FD Map opens each route, waits for a stable render, captures full-page desktop and mobile screenshots, and records status/errors.
+3. **Map**: it writes `manifest.json` and a scan report, then the dashboard renders real screenshot nodes and directional arrows.
+4. **Inspect**: click any node to open the full captured screenshot in a read-only modal.
 
 Screenshots are the source of truth. FD Map does not recreate your UI.
 
 ## Requirements
 
 - Python 3.10+
-- Node.js 18+ (to build the dashboard)
-- Playwright + Chromium
+- Node.js 18+ / npm (to build the dashboard)
+- Playwright + Chromium (installed by the installer)
 
-## Setup
+## Install (Bash)
 
 ```bash
-# 1) Install the CLI (from repo root)
-python3 -m pip install -e ./cli
-
-# 2) Install Playwright browser
-python3 -m playwright install chromium
-
-# 3) Build the dashboard
-cd dashboard
-npm install
-npm run build
-cd ..
+git clone https://github.com/wsuits6/wsuits6-FDmap.git
+cd wsuits6-FDmap
+./install.sh
 ```
 
-## Configure a project
+The installer creates a Python venv, installs the CLI, installs Chromium for Playwright, builds the dashboard, and places an `fdmap` launcher in `~/.local/bin`.
 
-Create an `fdmap.config.json` in the frontend project you want to map (or anywhere you want outputs saved):
+If `~/.local/bin` is not on your PATH:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+## Use on another frontend
+
+1. Start the target frontend (example: `http://localhost:3000`).
+2. Create `fdmap.config.json` in a folder where you want FD Map outputs:
 
 ```json
 {
   "name": "My Frontend",
-  "baseUrl": "http://localhost:5173",
+  "baseUrl": "http://localhost:3000",
   "routes": [
     { "id": "home", "path": "/", "name": "Home" },
     { "id": "login", "path": "/login", "name": "Login" },
@@ -56,17 +60,30 @@ Create an `fdmap.config.json` in the frontend project you want to map (or anywhe
 }
 ```
 
-Notes:
-- `routes` is the reliable source of screens to capture.
-- `connections` are explicit navigation relationships (optional). FD Map also infers internal anchor links between configured routes during scan.
-- Outputs (`captures/`, `manifest.json`, `reports/`) are written next to the config file.
+3. Check environment and target:
+
+```bash
+fdmap doctor --config ./fdmap.config.json
+```
+
+4. Scan routes and capture screenshots:
+
+```bash
+fdmap scan --config ./fdmap.config.json
+```
+
+5. Open the visual map:
+
+```bash
+fdmap open --config ./fdmap.config.json
+```
 
 ## CLI
 
 ```bash
-fdmap doctor --config ./fdmap.config.json   # check environment/config/target
 fdmap scan --config ./fdmap.config.json     # capture screens + generate manifest
-fdmap open --config ./fdmap.config.json     # open the dashboard
+fdmap open --config ./fdmap.config.json     # open dashboard
+fdmap doctor --config ./fdmap.config.json   # verify setup
 ```
 
 Options:
@@ -83,22 +100,11 @@ manifest.json
 reports/scan-report.json
 ```
 
-## Limitations (v1)
+## Notes / v1 limits
 
-- No simulated login/session replay
-- No clicking inside captured screenshots
-- No full browser-session replay or journey simulation
-- Routes requiring auth/dynamic state should be captured by pointing at an accessible environment or by extending config in a future version
-
-## Development
-
-Dashboard dev server (loads a manifest URL):
-
-```bash
-cd dashboard
-npm run dev
-# open http://localhost:5174/?project=http://127.0.0.1:4173/project/manifest.json
-```
+- Route list is explicit (reliable for v1). Internal links between configured routes are also discovered.
+- No simulated login/session replay, no iframe app replay, no clicking inside screenshots.
+- HTTP error pages (4xx/5xx) are captured but marked as failed in the report/manifest.
 
 ---
 
