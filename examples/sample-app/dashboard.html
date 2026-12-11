@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sample App - Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="side">
+      <div class="logo">Acme</div>
+      <nav>
+        <a class="nav" href="/">Home</a>
+        <a class="nav" href="/pricing.html">Pricing</a>
+        <a class="nav" href="/login.html">Login</a>
+        <a class="nav active" href="/dashboard.html">Dashboard</a>
+      </nav>
+    </aside>
+    <main class="main">
+      <div class="top"><span class="crumb">Dashboard</span><a class="btn" href="/login.html">Log out</a></div>
+      <h1>Dashboard</h1>
+      <p class="lead">A simple authenticated-style destination page for the scan flow.</p>
+      <div class="cards">
+        <div class="card"><div class="card-label">Active projects</div><div class="card-value">3</div><div class="card-note">All systems nominal.</div></div>
+        <div class="card"><div class="card-label">Screens mapped</div><div class="card-value">12</div><div class="card-note">Last scan today.</div></div>
+        <div class="card"><div class="card-label">Failures</div><div class="card-value">0</div><div class="card-note">No capture errors.</div></div>
+      </div>
+      <div class="panel">
+        <h2>Recent screens</h2>
+        <table class="table">
+          <tr><th>Screen</th><th>Path</th><th>Status</th></tr>
+          <tr><td>Home</td><td>/</td><td><span class="pill ok">ok</span></td></tr>
+          <tr><td>Pricing</td><td>/pricing.html</td><td><span class="pill ok">ok</span></td></tr>
+          <tr><td>Login</td><td>/login.html</td><td><span class="pill ok">ok</span></td></tr>
+        </table>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "name": "Sample App",
+  "baseUrl": "http://127.0.0.1:8787",
+  "routes": [
+    { "id": "home", "path": "/", "name": "Home" },
+    { "id": "pricing", "path": "/pricing.html", "name": "Pricing" },
+    { "id": "login", "path": "/login.html", "name": "Login" },
+    { "id": "dashboard", "path": "/dashboard.html", "name": "Dashboard" }
+  ],
+  "connections": [
+    { "from": "home", "to": "pricing", "label": "View pricing" },
+    { "from": "home", "to": "login", "label": "Sign in" },
+    { "from": "login", "to": "dashboard", "label": "Authenticate" }
+  ]
+}
