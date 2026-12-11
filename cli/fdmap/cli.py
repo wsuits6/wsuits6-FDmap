@@ -29,13 +29,33 @@ def _find_config(arg: str | None) -> Path | None:
     return None
 
 
+def _detect_dev_url(project_dir: Path) -> str:
+    pkg = project_dir / "package.json"
+    port = 5173
+    if pkg.exists():
+        try:
+            import json as _json
+            data = _json.loads(pkg.read_text(encoding="utf-8"))
+            scripts = data.get("scripts", {}) if isinstance(data, dict) else {}
+            dev = str(scripts.get("dev", ""))
+            m = __import__("re").search(r"--port[=\s]+(\d{2,5})", dev)
+            if m:
+                port = int(m.group(1))
+            elif "vite" in dev:
+                port = 5173
+            elif "next" in dev or "nuxt" in dev:
+                port = 3000
+        except Exception:
+            pass
+    return f"http://localhost:{port}"
+
+
 def _load_or_create_config(target: str | None, max_pages: int | None = None) -> tuple[object, Path]:
     # target can be: None, config path, or URL
     if target and _is_url(target):
         cfg_path = Path.cwd() / "fdmap.config.json"
         if cfg_path.exists():
             config = load_config(cfg_path)
-            # override baseUrl if user passed URL explicitly
             config.base_url = target.rstrip("/")
             if max_pages:
                 config.max_pages = max_pages
@@ -50,6 +70,18 @@ def _load_or_create_config(target: str | None, max_pages: int | None = None) -> 
 
     cfg_path = _find_config(target)
     if cfg_path is None:
+        # no config: if inside a frontend-like project, make a sensible default
+        pkg = Path.cwd() / "package.json"
+        if pkg.exists():
+            cfg_path = (Path.cwd() / "fdmap.config.json").resolve()
+            base = _detect_dev_url(Path.cwd())
+            config = make_default_config(base, name=Path.cwd().name.replace('-', ' ').replace('_', ' ').title())
+            config.max_pages = max_pages or 120
+            config.config_path = cfg_path
+            write_default_config(config, cfg_path)
+            print(f"Created config: {cfg_path}")
+            print(f"Using detected dev URL: {base} (edit fdmap.config.json if different)")
+            return config, cfg_path
         raise ConfigError("No fdmap.config.json found. Run: fdmap scan <url>")
     config = load_config(cfg_path)
     if max_pages:
@@ -61,7 +93,10 @@ def _name_from_url(url: str) -> str:
     try:
         host = urlparse(url).hostname or "Frontend App"
         host = host.replace("www.", "")
-        return host.split(".")[0].replace("-", " ").title() or "Frontend App"
+        if host in ("localhost", "127.0.0.1", "0.0.0.0"):
+            return "Local Frontend"
+        part = host.split(".")[0].replace("-", " ").replace("_", " ").strip()
+        return part.title() or "Frontend App"
     except Exception:
         return "Frontend App"
 
@@ -148,9 +183,18 @@ def cmd_run(args: argparse.Namespace) -> int:
     project_dir = _resolve_project_dir(args.target)
     manifest = project_dir / "manifest.json"
     if not manifest.exists():
-        _eprint(f"No scan found: {manifest}")
-        _eprint("Run: fdmap scan <url>")
-        return 2
+        # convenience: if config exists but no manifest, run scan first
+        cfg = _find_config(args.target)
+        if cfg and cfg.exists():
+            print("No manifest found. Running scan first...")
+            scan_args = argparse.Namespace(target=str(cfg), timeout=45000, max_pages=None)
+            code = cmd_scan(scan_args)
+            if code not in (0, 5):
+                return code
+        if not manifest.exists():
+            _eprint(f"No scan found: {manifest}")
+            _eprint("Run: fdmap scan <url>")
+            return 2
 
     here = Path(__file__).resolve()
     candidates = [

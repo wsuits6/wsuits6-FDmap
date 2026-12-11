@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright
 
 from .config import ProjectConfig, RouteConfig, _name_from_path, _slugify
 from .manifest import CaptureResult
+from .routes_discovery import discover_routes_from_source
 
 VIEWPORTS = {
     "desktop": {"width": 1440, "height": 900},
@@ -177,6 +178,12 @@ def scan_project(
 
     for r in config.routes:
         add_route(r.path, r.name, r.id)
+    # augment with local source route discovery (helps big apps / SPAs)
+    try:
+        for r in discover_routes_from_source(config.project_dir, limit=max(config.max_pages, 60)):
+            add_route(r.path, r.name, r.id)
+    except Exception:
+        pass
     if not routes:
         add_route("/", "Home", "home")
 
