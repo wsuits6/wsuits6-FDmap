@@ -1,10 +1,6 @@
 import argparse
 import json
-import os
-import shutil
-import socket
 import sys
-import urllib.error
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,9 +16,7 @@ def _eprint(msg: str) -> None:
 def _find_config(arg: str | None) -> Path:
     if arg:
         return Path(arg).resolve()
-    cwd = Path.cwd()
-    cand = cwd / "fdmap.config.json"
-    return cand.resolve()
+    return (Path.cwd() / "fdmap.config.json").resolve()
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
@@ -33,7 +27,6 @@ def cmd_scan(args: argparse.Namespace) -> int:
         _eprint(f"Config error: {e}")
         return 2
 
-    # reachability check
     try:
         req = urllib.request.Request(config.base_url, method="GET", headers={"User-Agent": "fdmap/0.1"})
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -66,19 +59,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         if not passed:
             ok = False
 
-    # Python
     check("Python", sys.version_info >= (3, 10), sys.version.split()[0])
 
-    # Playwright package
     try:
-        import playwright  # noqa: F401
         from importlib.metadata import version
 
         check("Playwright package", True, version("playwright"))
     except Exception as e:
         check("Playwright package", False, str(e))
 
-    # Browser executable
     try:
         from playwright.sync_api import sync_playwright
 
@@ -89,20 +78,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except Exception as e:
         check("Chromium launch", False, str(e))
 
-    # Config
     config_path = _find_config(args.config)
     if config_path.exists():
         try:
             config = load_config(config_path)
             check("Config", True, str(config_path))
-            # reachability
             try:
                 req = urllib.request.Request(config.base_url, method="GET", headers={"User-Agent": "fdmap/0.1"})
                 with urllib.request.urlopen(req, timeout=8) as resp:
                     check("Target reachable", True, f"{config.base_url} ({resp.status})")
             except Exception as e:
                 check("Target reachable", False, f"{config.base_url} ({e})")
-            # output dir writable
             test = config.project_dir / ".fdmap-write-test"
             try:
                 test.write_text("ok", encoding="utf-8")
@@ -119,32 +105,23 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 class _FDMapHandler(SimpleHTTPRequestHandler):
-    # directories injected
     dashboard_dir: Path
     project_dir: Path
 
     def translate_path(self, path: str) -> str:
-        # serve /project/* from project_dir, else from dashboard_dir
         from urllib.parse import unquote, urlsplit
 
-        raw = urlsplit(path).path
-        raw = unquote(raw)
+        raw = unquote(urlsplit(path).path)
         if raw.startswith("/project/"):
             rel = raw[len("/project/") :]
-            base = str(self.project_dir)
             return str((self.project_dir / rel).resolve())
-        # default to dashboard
-        rel = raw.lstrip("/")
-        if not rel:
-            rel = "index.html"
+        rel = raw.lstrip("/") or "index.html"
         full = (self.dashboard_dir / rel).resolve()
-        # SPA fallback for non-asset routes
         if not full.exists() and "." not in Path(rel).name:
             return str((self.dashboard_dir / "index.html").resolve())
         return str(full)
 
     def log_message(self, fmt: str, *args: object) -> None:
-        # quieter
         sys.stdout.write("[fdmap] " + (fmt % args) + "\n")
 
     def end_headers(self) -> None:
@@ -154,7 +131,6 @@ class _FDMapHandler(SimpleHTTPRequestHandler):
 
 def cmd_open(args: argparse.Namespace) -> int:
     config_path = _find_config(args.config)
-    # project dir is config dir if config exists, else cwd
     if config_path.exists():
         try:
             config = load_config(config_path)
@@ -170,8 +146,6 @@ def cmd_open(args: argparse.Namespace) -> int:
         _eprint("Run `fdmap scan` first.")
         return 2
 
-    # locate dashboard dist
-    # prefer packaged location relative to this file, then dev build in repo
     here = Path(__file__).resolve()
     candidates = [
         here.parent / "dashboard_dist",
@@ -200,8 +174,6 @@ def cmd_open(args: argparse.Namespace) -> int:
     print(f"FD Map dashboard: {url}")
     print(f"Project: {project_dir}")
     print("Press Ctrl+C to stop.")
-
-    # open browser best-effort
     try:
         import webbrowser
 
