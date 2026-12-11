@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { ScreenEntry } from '../lib/types'
 
 interface Props {
@@ -16,9 +17,11 @@ function resolveAsset(assetBase: string, screenshot: string | null): string | nu
 }
 
 export default function ScreenNode({ screen, x, y, width, assetBase, onSelect }: Props) {
+  const [imgFailed, setImgFailed] = useState(false)
   const img = resolveAsset(assetBase, screen.screenshot)
   const isMobile = screen.viewport === 'mobile'
   const thumbHeight = isMobile ? 320 : 190
+  const showImage = screen.status === 'ok' && img && !imgFailed
 
   return (
     <button
@@ -29,12 +32,12 @@ export default function ScreenNode({ screen, x, y, width, assetBase, onSelect }:
       type="button"
     >
       <div className="node-thumb" style={{ height: thumbHeight }}>
-        {screen.status === 'ok' && img ? (
-          <img src={img} alt={`${screen.name} screenshot`} loading="lazy" />
+        {showImage ? (
+          <img src={img} alt={`${screen.name} screenshot`} loading="lazy" onError={() => setImgFailed(true)} />
         ) : (
           <div className="node-thumb-error">
-            <div className="node-thumb-error-title">Capture failed</div>
-            <div className="node-thumb-error-detail">{screen.error || 'No screenshot available'}</div>
+            <div className="node-thumb-error-title">{screen.status === 'failed' ? 'Capture failed' : 'Preview unavailable'}</div>
+            <div className="node-thumb-error-detail">{screen.error || (imgFailed ? 'Screenshot could not be loaded.' : 'No screenshot available')}</div>
           </div>
         )}
       </div>
