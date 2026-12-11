@@ -9,7 +9,6 @@ function getManifestUrl(): string {
 }
 
 function deriveAssetBase(manifestUrl: string): string {
-  // manifestUrl like /project/manifest.json or http://.../manifest.json
   try {
     const u = new URL(manifestUrl, window.location.origin)
     const p = u.pathname
@@ -48,7 +47,6 @@ export default function App() {
       .then((data: Manifest) => {
         if (!alive) return
         setManifest(data)
-        // pick default viewport based on available screens
         const hasDesktop = data.screens.some((s) => s.viewport === 'desktop')
         const hasMobile = data.screens.some((s) => s.viewport === 'mobile')
         setViewport(hasDesktop ? 'desktop' : hasMobile ? 'mobile' : 'desktop')
@@ -87,16 +85,7 @@ export default function App() {
     <div className="app">
       <header className="header">
         <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
-              <rect x="3" y="4" width="18" height="16" rx="3" stroke="currentColor" strokeWidth="1.6" />
-              <path d="M3 8.5h18" stroke="currentColor" strokeWidth="1.2" />
-              <rect x="6.2" y="10.5" width="3.8" height="2.6" rx="0.7" stroke="currentColor" strokeWidth="1.1" />
-              <rect x="14" y="12.2" width="3.8" height="2.6" rx="0.7" stroke="currentColor" strokeWidth="1.1" />
-              <rect x="8.2" y="15.2" width="3.8" height="2.6" rx="0.7" stroke="currentColor" strokeWidth="1.1" />
-              <path d="M10 12l4 1.2M15.2 14.2l-2.2 1.4" stroke="currentColor" strokeWidth="1" />
-            </svg>
-          </div>
+          <img src="/fd-map-logo.png" alt="FD Map logo" className="brand-logo" />
           <div>
             <div className="brand-name">FD Map <span className="brand-by">by WSUITS6</span></div>
             <div className="brand-sub">{manifest ? manifest.name : 'Visual frontend screen map'}</div>
