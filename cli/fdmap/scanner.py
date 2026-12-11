@@ -95,48 +95,43 @@ def _is_excluded(path: str, patterns: list[str]) -> bool:
 
 
 def _prepare_page(page, timeout_ms: int) -> None:
-    # best-effort settle for SPAs/lazy content
+    # best-effort settle for SPAs/lazy content (bounded for speed)
     try:
-        page.wait_for_load_state("domcontentloaded", timeout=min(timeout_ms, 15000))
+        page.wait_for_load_state("domcontentloaded", timeout=min(timeout_ms, 10000))
     except Exception:
         pass
     try:
-        page.wait_for_load_state("load", timeout=min(timeout_ms, 10000))
-    except Exception:
-        pass
-    try:
-        page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 8000))
+        page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 3500))
     except Exception:
         pass
     try:
         page.evaluate(
             """async () => {
                 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-                const maxSteps = 12;
-                const step = Math.max(300, Math.floor(window.innerHeight * 0.75));
+                const maxSteps = 6;
+                const step = Math.max(300, Math.floor(window.innerHeight * 0.8));
                 let lastY = -1;
                 for (let i = 0; i < maxSteps; i++) {
                     window.scrollBy(0, step);
-                    await sleep(180);
+                    await sleep(120);
                     const y = window.scrollY;
                     if (y === lastY) break;
                     lastY = y;
                     if (window.scrollY + window.innerHeight >= document.body.scrollHeight - 10) break;
                 }
                 window.scrollTo(0, 0);
-                await sleep(250);
-                // wait for images
-                const imgs = Array.from(document.images || []);
+                await sleep(150);
+                const imgs = Array.from(document.images || []).slice(0, 20);
                 await Promise.all(imgs.map(img => {
                     if (img.complete) return Promise.resolve();
-                    return new Promise(res => { img.addEventListener('load', res, {once:true}); img.addEventListener('error', res, {once:true}); setTimeout(res, 1500); });
+                    return new Promise(res => { img.addEventListener('load', res, {once:true}); img.addEventListener('error', res, {once:true}); setTimeout(res, 800); });
                 }));
-                if (document.fonts && document.fonts.ready) { try { await document.fonts.ready; } catch(e) {} }
+                if (document.fonts && document.fonts.ready) { try { await Promise.race([document.fonts.ready, sleep(800)]); } catch(e) {} }
             }"""
         )
     except Exception:
         pass
-    page.wait_for_timeout(400)
+    page.wait_for_timeout(150)
 
 
 def scan_project(
@@ -221,12 +216,16 @@ def scan_project(
 
             # capture passes
             route_path_map = {r.path: r.id for r in routes}
+            total = len(routes) * len(selected)
+            done = 0
             for vp_name in selected:
                 vp = VIEWPORTS[vp_name]
                 context = browser.new_context(viewport={"width": vp["width"], "height": vp["height"]})
                 page = context.new_page()
                 page.set_default_timeout(timeout_ms)
                 for route in routes:
+                    done += 1
+                    print(f"[fdmap] ({done}/{total}) {vp_name} {route.path}")
                     url = config.resolve_url(route.path)
                     shot_rel = f"captures/{vp_name}/{_safe_name(route.id)}.png"
                     shot_path = config.project_dir / shot_rel

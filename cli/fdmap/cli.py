@@ -108,6 +108,9 @@ def cmd_scan(args: argparse.Namespace) -> int:
         _eprint(f"Config error: {e}")
         return 2
 
+    if args.no_discover:
+        config.discover = False
+
     try:
         req = urllib.request.Request(config.base_url, method="GET", headers={"User-Agent": "fdmap/0.1"})
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -117,8 +120,9 @@ def cmd_scan(args: argparse.Namespace) -> int:
         _eprint("Start your frontend first, then run scan again.")
         return 3
 
+    viewports = ["desktop"] if args.desktop_only else None
     try:
-        result = run_scan(config, timeout_ms=args.timeout)
+        result = run_scan(config, viewports=viewports, timeout_ms=args.timeout)
     except Exception as e:
         _eprint(f"Scan failed: {e}")
         return 4
@@ -287,8 +291,10 @@ def build_parser() -> argparse.ArgumentParser:
     scan = sub.add_parser("scan", help="Scan a frontend and capture screens (creates config if needed)")
     scan.add_argument("target", nargs="?", help="Frontend URL (e.g. http://localhost:5173) or config path")
     scan.add_argument("--config", "-c", dest="target", help=argparse.SUPPRESS)
-    scan.add_argument("--timeout", type=int, default=45000, help="Navigation timeout in ms (default: 45000)")
+    scan.add_argument("--timeout", type=int, default=20000, help="Navigation timeout in ms (default: 20000)")
     scan.add_argument("--max-pages", type=int, default=None, help="Max pages to discover/capture (default: 60)")
+    scan.add_argument("--desktop-only", action="store_true", help="Capture desktop only (faster)")
+    scan.add_argument("--no-discover", action="store_true", help="Only capture routes listed in config")
     scan.set_defaults(func=cmd_scan)
 
     run = sub.add_parser("run", help="Open the FD Map dashboard")
