@@ -18,7 +18,7 @@ function resolveAsset(assetBase: string, screenshot: string | null): string | nu
 export default function ScreenNode({ screen, x, y, width, assetBase, onSelect }: Props) {
   const img = resolveAsset(assetBase, screen.screenshot)
   const isMobile = screen.viewport === 'mobile'
-  const thumbHeight = isMobile ? 300 : 180
+  const thumbHeight = isMobile ? 320 : 190
 
   return (
     <button
@@ -26,6 +26,7 @@ export default function ScreenNode({ screen, x, y, width, assetBase, onSelect }:
       style={{ left: x, top: y, width }}
       onClick={() => onSelect(screen)}
       title={`Open ${screen.name}`}
+      type="button"
     >
       <div className="node-thumb" style={{ height: thumbHeight }}>
         {screen.status === 'ok' && img ? (
@@ -36,14 +37,14 @@ export default function ScreenNode({ screen, x, y, width, assetBase, onSelect }:
             <div className="node-thumb-error-detail">{screen.error || 'No screenshot available'}</div>
           </div>
         )}
-        <div className={`node-badge ${screen.viewport}`}>{screen.viewport}</div>
       </div>
       <div className="node-meta">
         <div className="node-name-row">
           <span className="node-name">{screen.name}</span>
-          <span className={`node-status ${screen.status}`}>{screen.status}</span>
+          <span className={`node-viewport ${screen.viewport}`}>{screen.viewport}</span>
         </div>
         <div className="node-path" title={screen.path}>{screen.path}</div>
+        {screen.status === 'failed' && <div className="node-fail">Capture failed</div>}
       </div>
     </button>
   )
