@@ -1,11 +1,11 @@
 import argparse
-import json
 import sys
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 
-from .config import ConfigError, load_config
+from .config import ConfigError, load_config, make_default_config, write_default_config
 from .scan_runner import run_scan
 
 
@@ -13,16 +13,62 @@ def _eprint(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def _find_config(arg: str | None) -> Path:
+def _is_url(value: str) -> bool:
+    return value.startswith("http://") or value.startswith("https://")
+
+
+def _find_config(arg: str | None) -> Path | None:
     if arg:
-        return Path(arg).resolve()
-    return (Path.cwd() / "fdmap.config.json").resolve()
+        p = Path(arg).resolve()
+        return p
+    cwd = Path.cwd()
+    for name in ("fdmap.config.json", ".fdmap/fdmap.config.json"):
+        cand = cwd / name
+        if cand.exists():
+            return cand.resolve()
+    return None
+
+
+def _load_or_create_config(target: str | None, max_pages: int | None = None) -> tuple[object, Path]:
+    # target can be: None, config path, or URL
+    if target and _is_url(target):
+        cfg_path = Path.cwd() / "fdmap.config.json"
+        if cfg_path.exists():
+            config = load_config(cfg_path)
+            # override baseUrl if user passed URL explicitly
+            config.base_url = target.rstrip("/")
+            if max_pages:
+                config.max_pages = max_pages
+            return config, cfg_path
+        config = make_default_config(target, name=_name_from_url(target))
+        if max_pages:
+            config.max_pages = max_pages
+        config.config_path = cfg_path
+        write_default_config(config, cfg_path)
+        print(f"Created config: {cfg_path}")
+        return config, cfg_path
+
+    cfg_path = _find_config(target)
+    if cfg_path is None:
+        raise ConfigError("No fdmap.config.json found. Run: fdmap scan <url>")
+    config = load_config(cfg_path)
+    if max_pages:
+        config.max_pages = max_pages
+    return config, cfg_path
+
+
+def _name_from_url(url: str) -> str:
+    try:
+        host = urlparse(url).hostname or "Frontend App"
+        host = host.replace("www.", "")
+        return host.split(".")[0].replace("-", " ").title() or "Frontend App"
+    except Exception:
+        return "Frontend App"
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
-    config_path = _find_config(args.config)
     try:
-        config = load_config(config_path)
+        config, _ = _load_or_create_config(args.target, max_pages=args.max_pages)
     except ConfigError as e:
         _eprint(f"Config error: {e}")
         return 2
@@ -32,7 +78,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
         with urllib.request.urlopen(req, timeout=10) as resp:
             _ = resp.status
     except Exception as e:
-        _eprint(f"Target not reachable: {config.base_url} ({e})")
+        _eprint(f"Target not reachable: {config.base_url} ({e}")
+        _eprint("Start your frontend first, then run scan again.")
         return 3
 
     try:
@@ -43,65 +90,12 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
     s = result["summary"]
     print(f"FD Map scan complete: {config.name}")
+    print(f"  Routes:   {s['routes']}")
     print(f"  Captures: {s['ok']}/{s['totalCaptures']} ok, {s['failed']} failed")
     print(f"  Manifest: {result['manifestPath']}")
     print(f"  Report:   {result['reportPath']}")
+    print("Next: fdmap run")
     return 0 if s["failed"] == 0 else 5
-
-
-def cmd_doctor(args: argparse.Namespace) -> int:
-    ok = True
-
-    def check(name: str, passed: bool, detail: str) -> None:
-        nonlocal ok
-        mark = "OK" if passed else "FAIL"
-        print(f"[{mark}] {name}: {detail}")
-        if not passed:
-            ok = False
-
-    check("Python", sys.version_info >= (3, 10), sys.version.split()[0])
-
-    try:
-        from importlib.metadata import version
-
-        check("Playwright package", True, version("playwright"))
-    except Exception as e:
-        check("Playwright package", False, str(e))
-
-    try:
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            browser.close()
-        check("Chromium launch", True, "launched headless")
-    except Exception as e:
-        check("Chromium launch", False, str(e))
-
-    config_path = _find_config(args.config)
-    if config_path.exists():
-        try:
-            config = load_config(config_path)
-            check("Config", True, str(config_path))
-            try:
-                req = urllib.request.Request(config.base_url, method="GET", headers={"User-Agent": "fdmap/0.1"})
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    check("Target reachable", True, f"{config.base_url} ({resp.status})")
-            except Exception as e:
-                check("Target reachable", False, f"{config.base_url} ({e})")
-            test = config.project_dir / ".fdmap-write-test"
-            try:
-                test.write_text("ok", encoding="utf-8")
-                test.unlink()
-                check("Output dir writable", True, str(config.project_dir))
-            except Exception as e:
-                check("Output dir writable", False, str(e))
-        except ConfigError as e:
-            check("Config", False, str(e))
-    else:
-        check("Config", False, f"not found at {config_path}")
-
-    return 0 if ok else 1
 
 
 class _FDMapHandler(SimpleHTTPRequestHandler):
@@ -129,21 +123,33 @@ class _FDMapHandler(SimpleHTTPRequestHandler):
         super().end_headers()
 
 
-def cmd_open(args: argparse.Namespace) -> int:
-    config_path = _find_config(args.config)
-    if config_path.exists():
-        try:
-            config = load_config(config_path)
-            project_dir = config.project_dir
-        except ConfigError:
-            project_dir = config_path.parent
-    else:
-        project_dir = Path.cwd().resolve()
+def _resolve_project_dir(target: str | None) -> Path:
+    # target can be config path, project dir, or None
+    if target and not _is_url(target):
+        p = Path(target).resolve()
+        if p.is_dir():
+            if (p / "manifest.json").exists():
+                return p
+            if (p / "fdmap.config.json").exists():
+                return p
+        if p.is_file():
+            return p.parent
+    cfg = _find_config(target)
+    if cfg and cfg.exists():
+        return cfg.parent
+    # fallback: cwd if manifest exists
+    cwd = Path.cwd().resolve()
+    if (cwd / "manifest.json").exists():
+        return cwd
+    return cwd
 
+
+def cmd_run(args: argparse.Namespace) -> int:
+    project_dir = _resolve_project_dir(args.target)
     manifest = project_dir / "manifest.json"
     if not manifest.exists():
         _eprint(f"No scan found: {manifest}")
-        _eprint("Run `fdmap scan` first.")
+        _eprint("Run: fdmap scan <url>")
         return 2
 
     here = Path(__file__).resolve()
@@ -158,8 +164,7 @@ def cmd_open(args: argparse.Namespace) -> int:
             dashboard_dir = c
             break
     if dashboard_dir is None:
-        _eprint("Dashboard build not found. Build the dashboard first (`npm run build` in dashboard/).")
-        _eprint("Checked: " + ", ".join(str(c) for c in candidates))
+        _eprint("Dashboard build not found. Reinstall FD Map or run `npm run build` in dashboard/.")
         return 3
 
     port = args.port
@@ -171,8 +176,7 @@ def cmd_open(args: argparse.Namespace) -> int:
         return 4
 
     url = f"http://127.0.0.1:{port}/?project=/project/manifest.json"
-    print(f"FD Map dashboard: {url}")
-    print(f"Project: {project_dir}")
+    print(f"FD Map: {url}")
     print("Press Ctrl+C to stop.")
     try:
         import webbrowser
@@ -190,22 +194,75 @@ def cmd_open(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    ok = True
+    def check(name: str, passed: bool, detail: str) -> None:
+        nonlocal ok
+        mark = "OK" if passed else "FAIL"
+        print(f"[{mark}] {name}: {detail}")
+        if not passed:
+            ok = False
+
+    check("Python", sys.version_info >= (3, 10), sys.version.split()[0])
+    try:
+        from importlib.metadata import version
+        check("Playwright package", True, version("playwright"))
+    except Exception as e:
+        check("Playwright package", False, str(e))
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            browser.close()
+        check("Chromium launch", True, "launched headless")
+    except Exception as e:
+        check("Chromium launch", False, str(e))
+
+    cfg_path = _find_config(args.target)
+    if cfg_path and cfg_path.exists():
+        try:
+            config = load_config(cfg_path)
+            check("Config", True, str(cfg_path))
+            try:
+                req = urllib.request.Request(config.base_url, method="GET", headers={"User-Agent": "fdmap/0.1"})
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    check("Target reachable", True, f"{config.base_url} ({resp.status})")
+            except Exception as e:
+                check("Target reachable", False, f"{config.base_url} ({e})")
+        except ConfigError as e:
+            check("Config", False, str(e))
+    else:
+        check("Config", True, "not required (pass URL to `fdmap scan <url>`)")
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="fdmap", description="FD Map - visual frontend screen-mapping and inspection tool")
     sub = p.add_subparsers(dest="command", required=True)
 
-    scan = sub.add_parser("scan", help="Scan routes and capture screenshots")
-    scan.add_argument("--config", "-c", help="Path to fdmap.config.json")
-    scan.add_argument("--timeout", type=int, default=30000, help="Navigation timeout in ms (default: 30000)")
+    scan = sub.add_parser("scan", help="Scan a frontend and capture screens (creates config if needed)")
+    scan.add_argument("target", nargs="?", help="Frontend URL (e.g. http://localhost:5173) or config path")
+    scan.add_argument("--config", "-c", dest="target", help=argparse.SUPPRESS)
+    scan.add_argument("--timeout", type=int, default=45000, help="Navigation timeout in ms (default: 45000)")
+    scan.add_argument("--max-pages", type=int, default=None, help="Max pages to discover/capture (default: 60)")
     scan.set_defaults(func=cmd_scan)
 
-    op = sub.add_parser("open", help="Open the FD Map dashboard for a scanned project")
-    op.add_argument("--config", "-c", help="Path to fdmap.config.json (to locate project dir)")
-    op.add_argument("--port", "-p", type=int, default=4173, help="Dashboard port (default: 4173)")
-    op.set_defaults(func=cmd_open)
+    run = sub.add_parser("run", help="Open the FD Map dashboard")
+    run.add_argument("target", nargs="?", help="Project dir or config path (optional)")
+    run.add_argument("--config", "-c", dest="target", help=argparse.SUPPRESS)
+    run.add_argument("--port", "-p", type=int, default=4173, help="Dashboard port (default: 4173)")
+    run.set_defaults(func=cmd_run)
 
-    dr = sub.add_parser("doctor", help="Check environment and configuration")
-    dr.add_argument("--config", "-c", help="Path to fdmap.config.json")
+    # alias
+    op = sub.add_parser("open", help="Alias for run")
+    op.add_argument("target", nargs="?", help="Project dir or config path (optional)")
+    op.add_argument("--config", "-c", dest="target", help=argparse.SUPPRESS)
+    op.add_argument("--port", "-p", type=int, default=4173, help="Dashboard port (default: 4173)")
+    op.set_defaults(func=cmd_run)
+
+    dr = sub.add_parser("doctor", help="Check environment")
+    dr.add_argument("target", nargs="?", help="Config path (optional)")
+    dr.add_argument("--config", "-c", dest="target", help=argparse.SUPPRESS)
     dr.set_defaults(func=cmd_doctor)
 
     return p
