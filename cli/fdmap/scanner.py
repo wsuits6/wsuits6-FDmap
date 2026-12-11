@@ -80,7 +80,6 @@ def scan_project(
         if vp not in VIEWPORTS:
             raise ValueError(f"Unknown viewport: {vp}")
 
-    captures_dir = config.project_dir / "captures"
     results: list[CaptureResult] = []
     discovered_connections: list[dict[str, str]] = []
     route_path_map = {r.path: r.id for r in config.routes}
@@ -99,23 +98,44 @@ def scan_project(
                     shot_path = config.project_dir / shot_rel
                     shot_path.parent.mkdir(parents=True, exist_ok=True)
                     try:
-                        page.goto(url, wait_until="networkidle", timeout=timeout_ms)
+                        response = page.goto(url, wait_until="networkidle", timeout=timeout_ms)
                         page.wait_for_timeout(250)
                         title = page.title()
+                        status_code = response.status if response else None
+                        http_error = None
+                        if response is None:
+                            http_error = "No response received"
+                        elif status_code is not None and status_code >= 400:
+                            http_error = f"HTTP {status_code}"
                         page.screenshot(path=str(shot_path), full_page=True)
-                        results.append(
-                            CaptureResult(
-                                route_id=route.id,
-                                route_name=route.name,
-                                path=route.path,
-                                url=url,
-                                viewport=vp_name,
-                                status="ok",
-                                screenshot=shot_rel,
-                                title=title,
+                        if http_error:
+                            results.append(
+                                CaptureResult(
+                                    route_id=route.id,
+                                    route_name=route.name,
+                                    path=route.path,
+                                    url=url,
+                                    viewport=vp_name,
+                                    status="failed",
+                                    screenshot=shot_rel,
+                                    error=http_error,
+                                    title=title,
+                                )
                             )
-                        )
-                        # collect links only once (desktop pass preferred)
+                        else:
+                            results.append(
+                                CaptureResult(
+                                    route_id=route.id,
+                                    route_name=route.name,
+                                    path=route.path,
+                                    url=url,
+                                    viewport=vp_name,
+                                    status="ok",
+                                    screenshot=shot_rel,
+                                    title=title,
+                                )
+                            )
+                        # collect links only on first viewport pass
                         if vp_name == selected[0]:
                             for link_path in _collect_links(page, config.base_url):
                                 target_id = route_path_map.get(link_path)
