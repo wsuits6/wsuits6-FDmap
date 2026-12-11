@@ -10,18 +10,11 @@ FD Map scans an existing frontend application, captures real rendered screens (d
 
 ## How it works
 
-1. **Configure** routes in `fdmap.config.json` (base URL + route list + optional connections).
-2. **Scan** with Playwright: FD Map opens each route, waits for a stable render, captures full-page desktop and mobile screenshots, and records status/errors.
-3. **Map**: it writes `manifest.json` and a scan report, then the dashboard renders real screenshot nodes and directional arrows.
-4. **Inspect**: click any node to open the full captured screenshot in a read-only modal.
+1. **Scan** a frontend URL. FD Map creates `fdmap.config.json` (if missing), discovers same-origin routes, opens each route with Playwright, waits for content to settle, and captures full-page desktop/mobile screenshots.
+2. **Map**. It writes `manifest.json` and `reports/scan-report.json`, then renders real screenshot nodes and navigation arrows.
+3. **Inspect**. Open the dashboard and click any node to view the full screenshot.
 
 Screenshots are the source of truth. FD Map does not recreate your UI.
-
-## Requirements
-
-- Python 3.10+
-- Node.js 18+ / npm (to build the dashboard)
-- Playwright + Chromium (installed by the installer)
 
 ## Install (Bash)
 
@@ -29,82 +22,64 @@ Screenshots are the source of truth. FD Map does not recreate your UI.
 git clone https://github.com/wsuits6/wsuits6-FDmap.git
 cd wsuits6-FDmap
 ./install.sh
+export PATH="$HOME/.local/bin:$PATH"   # if needed
 ```
 
-The installer creates a Python venv, installs the CLI, installs Chromium for Playwright, builds the dashboard, and places an `fdmap` launcher in `~/.local/bin`.
+## Use (2 commands)
 
-If `~/.local/bin` is not on your PATH:
+In your frontend project (while the frontend is running):
 
 ```bash
-export PATH="$HOME/.local/bin:$PATH"
+fdmap scan http://localhost:5173
+fdmap run
 ```
 
-## Use on another frontend
+That’s it. `scan` creates `fdmap.config.json`, captures screens, and generates the manifest. `run` opens the visual map.
 
-1. Start the target frontend (example: `http://localhost:3000`).
-2. Create `fdmap.config.json` in a folder where you want FD Map outputs:
+## Useful options
+
+```bash
+fdmap scan http://localhost:5173 --max-pages 80
+fdmap scan http://localhost:5173 --timeout 60000
+fdmap run --port 4173
+```
+
+## Config (auto-created)
+
+`fdmap.config.json` is created on first scan. You can edit it to control depth and noise:
 
 ```json
 {
   "name": "My Frontend",
-  "baseUrl": "http://localhost:3000",
-  "routes": [
-    { "id": "home", "path": "/", "name": "Home" },
-    { "id": "login", "path": "/login", "name": "Login" },
-    { "id": "dashboard", "path": "/dashboard", "name": "Dashboard" }
-  ],
-  "connections": [
-    { "from": "home", "to": "login", "label": "Login" },
-    { "from": "login", "to": "dashboard", "label": "Sign in" }
-  ]
+  "baseUrl": "http://localhost:5173",
+  "discover": true,
+  "maxPages": 60,
+  "sameOriginOnly": true,
+  "exclude": ["/logout", "/api/*"],
+  "routes": [{ "id": "home", "path": "/", "name": "Home" }],
+  "connections": []
 }
 ```
 
-3. Check environment and target:
-
-```bash
-fdmap doctor --config ./fdmap.config.json
-```
-
-4. Scan routes and capture screenshots:
-
-```bash
-fdmap scan --config ./fdmap.config.json
-```
-
-5. Open the visual map:
-
-```bash
-fdmap open --config ./fdmap.config.json
-```
-
-## CLI
-
-```bash
-fdmap scan --config ./fdmap.config.json     # capture screens + generate manifest
-fdmap open --config ./fdmap.config.json     # open dashboard
-fdmap doctor --config ./fdmap.config.json   # verify setup
-```
-
-Options:
-- `fdmap scan --timeout 30000` navigation timeout (ms)
-- `fdmap open --port 4173` dashboard port
+- `discover: true` crawls internal links from captured pages (same-origin) to find more screens.
+- Add important protected/hidden routes manually to `routes`.
+- Use `exclude` to skip noisy paths.
 
 ## Output
 
 ```text
-captures/
-  desktop/*.png
-  mobile/*.png
+fdmap.config.json
+captures/desktop/*.png
+captures/mobile/*.png
 manifest.json
 reports/scan-report.json
 ```
 
 ## Notes / v1 limits
 
-- Route list is explicit (reliable for v1). Internal links between configured routes are also discovered.
-- No simulated login/session replay, no iframe app replay, no clicking inside screenshots.
-- HTTP error pages (4xx/5xx) are captured but marked as failed in the report/manifest.
+- Works best on public/accessible routes. Auth-gated pages may fail or redirect.
+- No login automation, no iframe replay, no clicking inside screenshots.
+- HTTP 4xx/5xx and empty-render pages are marked failed (screenshot still saved when possible).
 
 ---
 
