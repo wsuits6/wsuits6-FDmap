@@ -1,8 +1,7 @@
-from pathlib import Path
 from typing import Any
 
 from .config import ProjectConfig
-from .manifest import ConnectionEntry, Manifest, ScreenEntry, now_iso, write_json
+from .manifest import Manifest, ScreenEntry, now_iso, write_json
 from .scanner import scan_project
 
 
@@ -34,7 +33,7 @@ def _merge_connections(
 
 
 def run_scan(config: ProjectConfig, viewports: list[str] | None = None, timeout_ms: int = 30000) -> dict[str, Any]:
-    results, discovered, vp_meta = scan_project(config, viewports=viewports, timeout_ms=timeout_ms)
+    results, discovered, vp_meta, routes = scan_project(config, viewports=viewports, timeout_ms=timeout_ms)
 
     screens: list[ScreenEntry] = []
     for r in results:
@@ -77,11 +76,12 @@ def run_scan(config: ProjectConfig, viewports: list[str] | None = None, timeout_
             "totalCaptures": len(results),
             "ok": ok,
             "failed": failed,
-            "routes": len(config.routes),
+            "routes": len(routes),
             "viewports": list(vp_meta.keys()),
         },
         "captures": [r.__dict__ for r in results],
         "connections": connections,
+        "routes": [{"id": r.id, "path": r.path, "name": r.name} for r in routes],
     }
     out_report = config.project_dir / "reports" / "scan-report.json"
     write_json(out_report, report)
