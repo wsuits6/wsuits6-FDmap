@@ -30,10 +30,10 @@ export PATH="$HOME/.local/bin:$PATH"   # if needed
 Run this in your frontend project:
 
 ```bash
-fdmap scan
+fdmap
 ```
 
-FD Map detects a package manager's `dev` or `start` script (or serves a root `index.html`), starts the frontend in the background if it is not already running, prints its URL, discovers and captures routes, and opens the visual map. A server started by FD Map stays available while the map is open and stops when you press Ctrl+C. Its output is saved to `.fdmap/dev-server.log`. Use `fdmap scan http://localhost:5173` to specify a URL, or `fdmap run` to reopen an existing map.
+FD Map detects a package manager's `dev` or `start` script (or serves a root `index.html`), starts the frontend in the background, discovers and captures routes, and opens the visual map. If the configured port is busy, it starts on the next available port. A server started by FD Map stays available while the map is open and stops when you press Ctrl+C. Its output is saved to `.fdmap/dev-server.log`. Use `fdmap scan http://localhost:5173` to specify a URL, or `fdmap run` to reopen an existing map.
 
 ## Useful options
 

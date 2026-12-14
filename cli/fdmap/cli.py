@@ -1,8 +1,10 @@
 import argparse
 import json
+import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -10,10 +12,19 @@ import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
-from .config import ConfigError, load_config, make_default_config, write_default_config
+from .config import ConfigError, ProjectConfig, load_config, make_default_config, write_default_config
 from .scan_runner import run_scan
+
+
+def _print_banner() -> None:
+    blue = "\033[1;34m" if sys.stdout.isatty() else ""
+    cyan = "\033[1;36m" if sys.stdout.isatty() else ""
+    reset = "\033[0m" if sys.stdout.isatty() else ""
+    print(f"{cyan}+---------------------------------------------+{reset}")
+    print(f"{blue}|  FD MAP  |  FRONTEND SCREEN MAPPER           |{reset}")
+    print(f"{cyan}+---------------------------------------------+{reset}")
 
 
 def _eprint(msg: str) -> None:
@@ -61,23 +72,23 @@ def _detect_dev_url(project_dir: Path) -> str:
     return f"http://localhost:{port}"
 
 
-def _detect_dev_command(project_dir: Path) -> list[str] | None:
+def _detect_dev_command(project_dir: Path, port: int | None = None) -> list[str] | None:
     pkg = project_dir / "package.json"
     if not pkg.exists():
         if (project_dir / "index.html").exists():
-            return [sys.executable, "-m", "http.server", "8000", "--bind", "127.0.0.1"]
+            return [sys.executable, "-m", "http.server", str(port or 8000), "--bind", "127.0.0.1"]
         return None
     try:
         data = json.loads(pkg.read_text(encoding="utf-8"))
         scripts = data.get("scripts", {}) if isinstance(data, dict) else {}
         if not isinstance(scripts, dict):
             if (project_dir / "index.html").exists():
-                return [sys.executable, "-m", "http.server", "8000", "--bind", "127.0.0.1"]
+                return [sys.executable, "-m", "http.server", str(port or 8000), "--bind", "127.0.0.1"]
             return None
         script = "dev" if scripts.get("dev") else "start" if scripts.get("start") else None
         if script is None:
             if (project_dir / "index.html").exists():
-                return [sys.executable, "-m", "http.server", "8000", "--bind", "127.0.0.1"]
+                return [sys.executable, "-m", "http.server", str(port or 8000), "--bind", "127.0.0.1"]
             return None
     except (OSError, json.JSONDecodeError):
         return None
@@ -94,7 +105,38 @@ def _detect_dev_command(project_dir: Path) -> list[str] | None:
     else:
         manager = "npm"
         command = [manager, "run", script]
+    if port is not None:
+        command.extend(["--", "--port", str(port)] if manager in ("npm", "pnpm") else ["--port", str(port)])
     return command if shutil.which(manager) else None
+
+
+def _is_local_url(url: str) -> bool:
+    return urlsplit(url).hostname in ("localhost", "127.0.0.1", "::1")
+
+
+def _port_available(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        try:
+            listener.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def _find_available_port(start: int) -> int:
+    for port in range(start, 65536):
+        if _port_available(port):
+            return port
+    raise OSError(f"No available TCP ports at or above {start}")
+
+
+def _url_with_port(url: str, port: int) -> str:
+    parsed = urlsplit(url)
+    host = parsed.hostname or "localhost"
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{host}:{port}"
+    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
 
 
 def _target_reachable(base_url: str) -> bool:
@@ -120,17 +162,39 @@ def _stop_process(process: subprocess.Popen[bytes]) -> None:
         process.wait()
 
 
-def _ensure_target_running(config, args: argparse.Namespace) -> subprocess.Popen[bytes] | None:
-    if _target_reachable(config.base_url):
+def _ensure_target_running(config: ProjectConfig, args: argparse.Namespace) -> subprocess.Popen[bytes] | None:
+    no_start = getattr(args, "no_start", False)
+    command_text = getattr(args, "start_command", None)
+    launch_port: int | None = None
+
+    if not no_start and not command_text and not getattr(args, "target", None) and _is_local_url(config.base_url):
+        detected_command = _detect_dev_command(config.project_dir)
+        if detected_command is not None:
+            parsed_url = urlsplit(config.base_url)
+            default_port = parsed_url.port or (443 if parsed_url.scheme == "https" else 80)
+            try:
+                launch_port = _find_available_port(default_port)
+            except OSError as e:
+                _eprint(f"Cannot start frontend: {e}")
+                return None
+            if launch_port != default_port:
+                print(f"Port {default_port} is busy; starting frontend on {launch_port}.")
+            config.base_url = _url_with_port(config.base_url, launch_port)
+            command = _detect_dev_command(config.project_dir, port=launch_port)
+        else:
+            command = None
+    else:
+        command = None
+
+    if command is None and _target_reachable(config.base_url):
         print(f"Frontend URL: {config.base_url} (already running)")
         return None
 
-    if getattr(args, "no_start", False):
+    if no_start:
         _eprint(f"Target not reachable: {config.base_url}")
         _eprint("Start the frontend or omit --no-start to let fdmap start its dev script.")
         return None
 
-    command_text = getattr(args, "start_command", None)
     if command_text:
         try:
             command = shlex.split(command_text)
@@ -140,7 +204,7 @@ def _ensure_target_running(config, args: argparse.Namespace) -> subprocess.Popen
         if not command:
             _eprint("--start-command cannot be empty.")
             return None
-    else:
+    elif command is None:
         command = _detect_dev_command(config.project_dir)
         if command is None:
             _eprint(f"Target not reachable: {config.base_url}")
@@ -163,6 +227,7 @@ def _ensure_target_running(config, args: argparse.Namespace) -> subprocess.Popen
                 stdin=subprocess.DEVNULL,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
+                env={**os.environ, "PORT": str(launch_port)} if launch_port is not None else None,
             )
     except OSError as e:
         _eprint(f"Could not start frontend: {e}")
@@ -235,6 +300,7 @@ def _name_from_url(url: str) -> str:
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
+    _print_banner()
     try:
         config, _ = _load_or_create_config(args.target, max_pages=args.max_pages)
     except ConfigError as e:
@@ -570,7 +636,8 @@ def _positive_int(value: str) -> int:
 
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(arguments or ["scan"])
     raise SystemExit(args.func(args))
 
 
