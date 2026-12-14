@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fdmap"
-version = "0.2.0"
+version = "0.2.1"
 description = "FD Map - visual frontend screen-mapping and inspection tool"
 requires-python = ">=3.10"
 dependencies = [
