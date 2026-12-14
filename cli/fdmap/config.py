@@ -38,7 +38,8 @@ class ProjectConfig:
 
     @property
     def project_dir(self) -> Path:
-        return self.config_path.parent.resolve()
+        config_dir = self.config_path.parent.resolve()
+        return config_dir.parent if config_dir.name == ".fdmap" else config_dir
 
     def resolve_url(self, path: str) -> str:
         base = self.base_url.rstrip("/") + "/"

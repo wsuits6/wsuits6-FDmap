@@ -6,10 +6,23 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fdmap import cli
-from fdmap.config import make_default_config
+from fdmap.config import load_config, make_default_config
 
 
 class CliTests(unittest.TestCase):
+    def test_hidden_config_resolves_project_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir)
+            config_dir = project_dir / ".fdmap"
+            config_dir.mkdir()
+            config_path = config_dir / "fdmap.config.json"
+            config_path.write_text(
+                json.dumps({"name": "Test", "baseUrl": "http://localhost:5173"}),
+                encoding="utf-8",
+            )
+            config = load_config(config_path)
+        self.assertEqual(config.project_dir, project_dir)
+
     def test_bare_command_runs_scan(self) -> None:
         with patch.object(cli, "cmd_scan", return_value=0) as scan:
             with patch.object(sys, "argv", ["fdmap"]):
