@@ -1,8 +1,15 @@
 import argparse
+import json
+import re
+import shlex
+import shutil
+import subprocess
 import sys
+import time
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 
 from .config import ConfigError, load_config, make_default_config, write_default_config
@@ -37,7 +44,7 @@ def _detect_dev_url(project_dir: Path) -> str:
             import json as _json
             data = _json.loads(pkg.read_text(encoding="utf-8"))
             scripts = data.get("scripts", {}) if isinstance(data, dict) else {}
-            dev = str(scripts.get("dev", ""))
+            dev = str(scripts.get("dev") or scripts.get("start") or "")
             m = __import__("re").search(r"--port[=\s]+(\d{2,5})", dev)
             if m:
                 port = int(m.group(1))
@@ -45,9 +52,135 @@ def _detect_dev_url(project_dir: Path) -> str:
                 port = 5173
             elif "next" in dev or "nuxt" in dev:
                 port = 3000
+            elif not dev and (project_dir / "index.html").exists():
+                port = 8000
         except Exception:
             pass
+    elif (project_dir / "index.html").exists():
+        port = 8000
     return f"http://localhost:{port}"
+
+
+def _detect_dev_command(project_dir: Path) -> list[str] | None:
+    pkg = project_dir / "package.json"
+    if not pkg.exists():
+        if (project_dir / "index.html").exists():
+            return [sys.executable, "-m", "http.server", "8000", "--bind", "127.0.0.1"]
+        return None
+    try:
+        data = json.loads(pkg.read_text(encoding="utf-8"))
+        scripts = data.get("scripts", {}) if isinstance(data, dict) else {}
+        if not isinstance(scripts, dict):
+            if (project_dir / "index.html").exists():
+                return [sys.executable, "-m", "http.server", "8000", "--bind", "127.0.0.1"]
+            return None
+        script = "dev" if scripts.get("dev") else "start" if scripts.get("start") else None
+        if script is None:
+            if (project_dir / "index.html").exists():
+                return [sys.executable, "-m", "http.server", "8000", "--bind", "127.0.0.1"]
+            return None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    if (project_dir / "pnpm-lock.yaml").exists():
+        manager = "pnpm"
+        command = [manager, "run", script]
+    elif (project_dir / "yarn.lock").exists():
+        manager = "yarn"
+        command = [manager, "run", script]
+    elif (project_dir / "bun.lockb").exists() or (project_dir / "bun.lock").exists():
+        manager = "bun"
+        command = [manager, "run", script]
+    else:
+        manager = "npm"
+        command = [manager, "run", script]
+    return command if shutil.which(manager) else None
+
+
+def _target_reachable(base_url: str) -> bool:
+    req = urllib.request.Request(base_url, method="GET", headers={"User-Agent": "fdmap/0.1"})
+    try:
+        with urllib.request.urlopen(req, timeout=2):
+            return True
+    except HTTPError:
+        # An auth or application error still proves a server is listening.
+        return True
+    except (URLError, OSError, TimeoutError):
+        return False
+
+
+def _stop_process(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def _ensure_target_running(config, args: argparse.Namespace) -> subprocess.Popen[bytes] | None:
+    if _target_reachable(config.base_url):
+        print(f"Frontend URL: {config.base_url} (already running)")
+        return None
+
+    if getattr(args, "no_start", False):
+        _eprint(f"Target not reachable: {config.base_url}")
+        _eprint("Start the frontend or omit --no-start to let fdmap start its dev script.")
+        return None
+
+    command_text = getattr(args, "start_command", None)
+    if command_text:
+        try:
+            command = shlex.split(command_text)
+        except ValueError as e:
+            _eprint(f"Invalid --start-command: {e}")
+            return None
+        if not command:
+            _eprint("--start-command cannot be empty.")
+            return None
+    else:
+        command = _detect_dev_command(config.project_dir)
+        if command is None:
+            _eprint(f"Target not reachable: {config.base_url}")
+            _eprint("Start the frontend, or pass --start-command (or use --no-start to disable auto-start).")
+            return None
+
+    if not shutil.which(command[0]):
+        _eprint(f"Cannot start frontend: command not found: {command[0]}")
+        return None
+
+    log_path = config.project_dir / ".fdmap" / "dev-server.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    print(f"Starting frontend in background: {' '.join(command)}")
+    print(f"Frontend output: {log_path}")
+    try:
+        with log_path.open("ab") as log_file:
+            process = subprocess.Popen(
+                command,
+                cwd=config.project_dir,
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+            )
+    except OSError as e:
+        _eprint(f"Could not start frontend: {e}")
+        return None
+
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            _eprint("Frontend dev command exited before the target became reachable.")
+            return None
+        if _target_reachable(config.base_url):
+            print(f"Frontend URL: {config.base_url}")
+            return process
+        time.sleep(0.25)
+
+    _eprint(f"Frontend did not become reachable within 30 seconds: {config.base_url}")
+    _stop_process(process)
+    return None
 
 
 def _load_or_create_config(target: str | None, max_pages: int | None = None) -> tuple[object, Path]:
@@ -57,11 +190,11 @@ def _load_or_create_config(target: str | None, max_pages: int | None = None) -> 
         if cfg_path.exists():
             config = load_config(cfg_path)
             config.base_url = target.rstrip("/")
-            if max_pages:
+            if max_pages is not None:
                 config.max_pages = max_pages
             return config, cfg_path
         config = make_default_config(target, name=_name_from_url(target))
-        if max_pages:
+        if max_pages is not None:
             config.max_pages = max_pages
         config.config_path = cfg_path
         write_default_config(config, cfg_path)
@@ -72,11 +205,11 @@ def _load_or_create_config(target: str | None, max_pages: int | None = None) -> 
     if cfg_path is None:
         # no config: if inside a frontend-like project, make a sensible default
         pkg = Path.cwd() / "package.json"
-        if pkg.exists():
+        if pkg.exists() or (Path.cwd() / "index.html").exists():
             cfg_path = (Path.cwd() / "fdmap.config.json").resolve()
             base = _detect_dev_url(Path.cwd())
             config = make_default_config(base, name=Path.cwd().name.replace('-', ' ').replace('_', ' ').title())
-            config.max_pages = max_pages or 120
+            config.max_pages = max_pages
             config.config_path = cfg_path
             write_default_config(config, cfg_path)
             print(f"Created config: {cfg_path}")
@@ -84,7 +217,7 @@ def _load_or_create_config(target: str | None, max_pages: int | None = None) -> 
             return config, cfg_path
         raise ConfigError("No fdmap.config.json found. Run: fdmap scan <url>")
     config = load_config(cfg_path)
-    if max_pages:
+    if max_pages is not None:
         config.max_pages = max_pages
     return config, cfg_path
 
@@ -111,30 +244,46 @@ def cmd_scan(args: argparse.Namespace) -> int:
     if args.no_discover:
         config.discover = False
 
-    try:
-        req = urllib.request.Request(config.base_url, method="GET", headers={"User-Agent": "fdmap/0.1"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            _ = resp.status
-    except Exception as e:
-        _eprint(f"Target not reachable: {config.base_url} ({e}")
-        _eprint("Start your frontend first, then run scan again.")
-        return 3
+    storage_state = getattr(args, "storage_state", None)
+    if storage_state:
+        state_path = Path(storage_state).expanduser().resolve()
+        if not state_path.is_file():
+            _eprint(f"Storage state file not found: {state_path}")
+            return 2
+        storage_state = str(state_path)
 
     viewports = ["desktop"] if args.desktop_only else None
+    process = _ensure_target_running(config, args)
+    if process is None and not _target_reachable(config.base_url):
+        return 3
     try:
-        result = run_scan(config, viewports=viewports, timeout_ms=args.timeout)
-    except Exception as e:
-        _eprint(f"Scan failed: {e}")
-        return 4
+        try:
+            result = run_scan(config, viewports=viewports, timeout_ms=args.timeout, storage_state=storage_state)
+        except Exception as e:
+            _eprint(f"Scan failed: {e}")
+            return 4
 
-    s = result["summary"]
-    print(f"FD Map scan complete: {config.name}")
-    print(f"  Routes:   {s['routes']}")
-    print(f"  Captures: {s['ok']}/{s['totalCaptures']} ok, {s['failed']} failed")
-    print(f"  Manifest: {result['manifestPath']}")
-    print(f"  Report:   {result['reportPath']}")
-    print("Next: fdmap run")
-    return 0 if s["failed"] == 0 else 5
+        s = result["summary"]
+        print(f"FD Map scan complete: {config.name}")
+        print(f"  Routes:   {s['routes']}")
+        print(f"  Captures: {s['ok']}/{s['totalCaptures']} ok, {s['failed']} failed")
+        print(f"  Manifest: {result['manifestPath']}")
+        print(f"  Report:   {result['reportPath']}")
+        scan_code = 0 if s["failed"] == 0 else 5
+        if not getattr(args, "no_open", False):
+            run_args = argparse.Namespace(
+                target=str(config.config_path),
+                port=getattr(args, "dashboard_port", 4173),
+                managed_frontend=process is not None,
+            )
+            dashboard_code = cmd_run(run_args)
+            if dashboard_code != 0:
+                return dashboard_code
+        return scan_code
+    finally:
+        if process is not None:
+            _stop_process(process)
+
 
 
 class _FDMapHandler(SimpleHTTPRequestHandler):
@@ -191,7 +340,18 @@ def cmd_run(args: argparse.Namespace) -> int:
         cfg = _find_config(args.target)
         if cfg and cfg.exists():
             print("No manifest found. Running scan first...")
-            scan_args = argparse.Namespace(target=str(cfg), timeout=45000, max_pages=None)
+            scan_args = argparse.Namespace(
+                target=str(cfg),
+                timeout=15000,
+                max_pages=None,
+                no_discover=False,
+                desktop_only=False,
+                storage_state=None,
+                start_command=None,
+                no_start=False,
+                no_open=True,
+                dashboard_port=args.port,
+            )
             code = cmd_scan(scan_args)
             if code not in (0, 5):
                 return code
@@ -225,7 +385,10 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     url = f"http://127.0.0.1:{port}/?project=/project/manifest.json"
     print(f"FD Map: {url}")
-    print("Press Ctrl+C to stop.")
+    if getattr(args, "managed_frontend", False):
+        print("Press Ctrl+C to stop the map and the frontend server started by this scan.")
+    else:
+        print("Press Ctrl+C to stop.")
     try:
         import webbrowser
 
@@ -284,6 +447,75 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _latest_release_tag(tags: list[str]) -> str | None:
+    releases: list[tuple[tuple[int, int, int], str]] = []
+    for tag in tags:
+        match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", tag)
+        if match:
+            releases.append(((int(match[1]), int(match[2]), int(match[3])), tag))
+    return max(releases)[1] if releases else None
+
+
+def cmd_update(_args: argparse.Namespace) -> int:
+    repo_dir = Path(__file__).resolve().parents[2]
+
+    def git(*command: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(repo_dir), *command],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    if not (repo_dir / ".git").exists():
+        _eprint("This FD Map installation has no Git checkout to update.")
+        return 2
+    status = git("status", "--porcelain", "--untracked-files=no")
+    if status.returncode != 0:
+        _eprint(f"Could not inspect the FD Map checkout: {status.stderr.strip()}")
+        return 2
+    if status.stdout.strip():
+        _eprint("FD Map has local tracked changes. Commit or stash them before updating.")
+        return 2
+
+    fetched = git("fetch", "--tags", "origin")
+    if fetched.returncode != 0:
+        _eprint(f"Could not fetch release tags: {fetched.stderr.strip()}")
+        return 3
+
+    tags = git("tag", "--list")
+    if tags.returncode != 0:
+        _eprint(f"Could not list release tags: {tags.stderr.strip()}")
+        return 3
+    latest = _latest_release_tag(tags.stdout.splitlines())
+    if latest is None:
+        _eprint("No stable version tags found. FD Map updates are published as vMAJOR.MINOR.PATCH tags.")
+        return 3
+
+    target_revision = git("rev-parse", f"{latest}^{{commit}}")
+    current_revision = git("rev-parse", "HEAD")
+    if target_revision.returncode != 0 or current_revision.returncode != 0:
+        _eprint("Could not compare the installed version with the latest release.")
+        return 3
+    if target_revision.stdout.strip() == current_revision.stdout.strip():
+        print(f"FD Map is already up to date ({latest}).")
+        return 0
+
+    print(f"Updating FD Map to {latest}...")
+    checkout = git("checkout", "--detach", latest)
+    if checkout.returncode != 0:
+        _eprint(f"Could not switch to {latest}: {checkout.stderr.strip()}")
+        return 4
+
+    installer = repo_dir / "install.sh"
+    installed = subprocess.run(["bash", str(installer)], cwd=repo_dir, check=False)
+    if installed.returncode != 0:
+        _eprint(f"FD Map source is at {latest}, but reinstall failed with exit code {installed.returncode}.")
+        return installed.returncode
+    print(f"FD Map updated to {latest}.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="fdmap", description="FD Map - visual frontend screen-mapping and inspection tool")
     sub = p.add_subparsers(dest="command", required=True)
@@ -291,10 +523,15 @@ def build_parser() -> argparse.ArgumentParser:
     scan = sub.add_parser("scan", help="Scan a frontend and capture screens (creates config if needed)")
     scan.add_argument("target", nargs="?", help="Frontend URL (e.g. http://localhost:5173) or config path")
     scan.add_argument("--config", "-c", dest="target", help=argparse.SUPPRESS)
-    scan.add_argument("--timeout", type=int, default=20000, help="Navigation timeout in ms (default: 20000)")
-    scan.add_argument("--max-pages", type=int, default=None, help="Max pages to discover/capture (default: 60)")
+    scan.add_argument("--timeout", type=_positive_int, default=15000, help="Navigation timeout in ms (default: 15000)")
+    scan.add_argument("--max-pages", type=_positive_int, default=None, help="Maximum routes to capture (default: all discovered routes)")
     scan.add_argument("--desktop-only", action="store_true", help="Capture desktop only (faster)")
     scan.add_argument("--no-discover", action="store_true", help="Only capture routes listed in config")
+    scan.add_argument("--storage-state", help="Playwright storage-state JSON for authenticated routes")
+    scan.add_argument("--start-command", help="Command to start the frontend if it is not reachable")
+    scan.add_argument("--no-start", action="store_true", help="Do not start a frontend dev server automatically")
+    scan.add_argument("--no-open", action="store_true", help="Do not open the dashboard after scanning")
+    scan.add_argument("--dashboard-port", type=int, default=4173, help="Dashboard port when opened automatically")
     scan.set_defaults(func=cmd_scan)
 
     run = sub.add_parser("run", help="Open the FD Map dashboard")
@@ -315,7 +552,20 @@ def build_parser() -> argparse.ArgumentParser:
     dr.add_argument("--config", "-c", dest="target", help=argparse.SUPPRESS)
     dr.set_defaults(func=cmd_doctor)
 
+    update = sub.add_parser("update", help="Update FD Map to the latest stable tagged release")
+    update.set_defaults(func=cmd_update)
+
     return p
+
+
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError("must be a positive integer") from e
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
 
 
 def main(argv: list[str] | None = None) -> None:

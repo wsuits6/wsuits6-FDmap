@@ -32,8 +32,15 @@ def _merge_connections(
     return merged
 
 
-def run_scan(config: ProjectConfig, viewports: list[str] | None = None, timeout_ms: int = 30000) -> dict[str, Any]:
-    results, discovered, vp_meta, routes = scan_project(config, viewports=viewports, timeout_ms=timeout_ms)
+def run_scan(
+    config: ProjectConfig,
+    viewports: list[str] | None = None,
+    timeout_ms: int = 30000,
+    storage_state: str | None = None,
+) -> dict[str, Any]:
+    results, discovered, vp_meta, routes = scan_project(
+        config, viewports=viewports, timeout_ms=timeout_ms, storage_state=storage_state
+    )
 
     screens: list[ScreenEntry] = []
     for r in results:

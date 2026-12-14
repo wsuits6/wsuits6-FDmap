@@ -32,7 +32,7 @@ class ProjectConfig:
     connections: list[ConnectionConfig] = field(default_factory=list)
     config_path: Path = field(default_factory=lambda: Path("fdmap.config.json"))
     discover: bool = True
-    max_pages: int = 60
+    max_pages: int | None = None
     same_origin_only: bool = True
     exclude: list[str] = field(default_factory=list)
 
@@ -89,7 +89,7 @@ def load_config(path: str | Path) -> ProjectConfig:
     routes_raw = data.get("routes", [])
     connections_raw = data.get("connections", [])
     discover = data.get("discover", True)
-    max_pages = data.get("maxPages", 60)
+    max_pages = data.get("maxPages")
     same_origin_only = data.get("sameOriginOnly", True)
     exclude = data.get("exclude", [])
 
@@ -98,7 +98,7 @@ def load_config(path: str | Path) -> ProjectConfig:
     _require(base_url.startswith("http://") or base_url.startswith("https://"), "Config 'baseUrl' must start with http:// or https://")
     _require(isinstance(routes_raw, list), "Config 'routes' must be an array")
     _require(isinstance(discover, bool), "Config 'discover' must be boolean")
-    _require(isinstance(max_pages, int) and max_pages > 0, "Config 'maxPages' must be a positive integer")
+    _require(max_pages is None or (isinstance(max_pages, int) and not isinstance(max_pages, bool) and max_pages > 0), "Config 'maxPages' must be a positive integer or null")
     _require(isinstance(same_origin_only, bool), "Config 'sameOriginOnly' must be boolean")
     _require(isinstance(exclude, list) and all(isinstance(x, str) for x in exclude), "Config 'exclude' must be an array of strings")
 
@@ -157,7 +157,7 @@ def make_default_config(base_url: str, name: str = "Frontend App") -> ProjectCon
         connections=[],
         config_path=Path.cwd() / "fdmap.config.json",
         discover=True,
-        max_pages=60,
+        max_pages=None,
         same_origin_only=True,
         exclude=[],
     )

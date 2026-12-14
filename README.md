@@ -25,24 +25,29 @@ cd wsuits6-FDmap
 export PATH="$HOME/.local/bin:$PATH"   # if needed
 ```
 
-## Use (2 commands)
+## Use
 
-In your frontend project (while the frontend is running):
+Run this in your frontend project:
 
 ```bash
-fdmap scan http://localhost:5173
-fdmap run
+fdmap scan
 ```
 
-That’s it. `scan` creates `fdmap.config.json`, captures screens, and generates the manifest. `run` opens the visual map.
+FD Map detects a package manager's `dev` or `start` script (or serves a root `index.html`), starts the frontend in the background if it is not already running, prints its URL, discovers and captures routes, and opens the visual map. A server started by FD Map stays available while the map is open and stops when you press Ctrl+C. Its output is saved to `.fdmap/dev-server.log`. Use `fdmap scan http://localhost:5173` to specify a URL, or `fdmap run` to reopen an existing map.
 
 ## Useful options
 
 ```bash
 fdmap scan http://localhost:5173 --max-pages 80
 fdmap scan http://localhost:5173 --timeout 60000
+fdmap scan --storage-state ./playwright-state.json
+fdmap scan --start-command "npm run dev -- --port 5173"
+fdmap scan --no-open
 fdmap run --port 4173
+fdmap update
 ```
+
+`fdmap update` fetches release tags, switches to the newest stable `vMAJOR.MINOR.PATCH` release, and reinstalls FD Map and its dashboard. It refuses to update if tracked local changes would be overwritten.
 
 ## Config (auto-created)
 
@@ -53,7 +58,7 @@ fdmap run --port 4173
   "name": "My Frontend",
   "baseUrl": "http://localhost:5173",
   "discover": true,
-  "maxPages": 60,
+  "maxPages": null,
   "sameOriginOnly": true,
   "exclude": ["/logout", "/api/*"],
   "routes": [{ "id": "home", "path": "/", "name": "Home" }],
@@ -61,8 +66,9 @@ fdmap run --port 4173
 }
 ```
 
-- `discover: true` crawls internal links from captured pages (same-origin) to find more screens.
+- `discover: true` crawls internal links from captured pages (same-origin) to find more screens. By default FD Map does not cap route discovery; use `--max-pages` or set `maxPages` to cap a very large app.
 - Add important protected/hidden routes manually to `routes`.
+- `--storage-state` accepts a Playwright storage-state JSON file so scans can access routes behind login. Keep that file private and out of version control.
 - Use `exclude` to skip noisy paths.
 
 ## Output
@@ -75,11 +81,11 @@ manifest.json
 reports/scan-report.json
 ```
 
-## Notes / v1 limits
+## Notes
 
-- Works best on public/accessible routes. Auth-gated pages may fail or redirect.
+- Automatic dev-server detection supports Node projects with a `dev` script and static projects with a root `index.html`; use `--start-command` for other stacks.
 - No login automation, no iframe replay, no clicking inside screenshots.
-- HTTP 4xx/5xx and empty-render pages are marked failed (screenshot still saved when possible).
+- HTTP 4xx/5xx and empty-render pages are marked failed (screenshot still saved when possible). Authenticated pages require a valid storage-state file.
 
 ---
 

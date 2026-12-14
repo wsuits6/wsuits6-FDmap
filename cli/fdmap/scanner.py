@@ -95,38 +95,30 @@ def _is_excluded(path: str, patterns: list[str]) -> bool:
 
 
 def _prepare_page(page, timeout_ms: int) -> None:
-    # best-effort settle for SPAs/lazy content (bounded for speed)
-    try:
-        page.wait_for_load_state("domcontentloaded", timeout=min(timeout_ms, 10000))
-    except Exception:
-        pass
-    try:
-        page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 3500))
-    except Exception:
-        pass
+    # Avoid network-idle waits: analytics, polling, and streaming keep many apps busy.
     try:
         page.evaluate(
             """async () => {
                 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-                const maxSteps = 6;
+                const maxSteps = 24;
                 const step = Math.max(300, Math.floor(window.innerHeight * 0.8));
                 let lastY = -1;
                 for (let i = 0; i < maxSteps; i++) {
                     window.scrollBy(0, step);
-                    await sleep(120);
+                    await sleep(50);
                     const y = window.scrollY;
                     if (y === lastY) break;
                     lastY = y;
                     if (window.scrollY + window.innerHeight >= document.body.scrollHeight - 10) break;
                 }
                 window.scrollTo(0, 0);
-                await sleep(150);
+                await sleep(100);
                 const imgs = Array.from(document.images || []).slice(0, 20);
                 await Promise.all(imgs.map(img => {
                     if (img.complete) return Promise.resolve();
-                    return new Promise(res => { img.addEventListener('load', res, {once:true}); img.addEventListener('error', res, {once:true}); setTimeout(res, 800); });
+                    return new Promise(res => { img.addEventListener('load', res, {once:true}); img.addEventListener('error', res, {once:true}); setTimeout(res, 400); });
                 }));
-                if (document.fonts && document.fonts.ready) { try { await Promise.race([document.fonts.ready, sleep(800)]); } catch(e) {} }
+                if (document.fonts && document.fonts.ready) { try { await Promise.race([document.fonts.ready, sleep(400)]); } catch(e) {} }
             }"""
         )
     except Exception:
@@ -138,6 +130,7 @@ def scan_project(
     config: ProjectConfig,
     viewports: Iterable[str] | None = None,
     timeout_ms: int = 30000,
+    storage_state: str | None = None,
 ) -> tuple[list[CaptureResult], list[dict[str, str]], dict[str, dict[str, int]], list[RouteConfig]]:
     selected = list(viewports) if viewports else list(VIEWPORTS.keys())
     for vp in selected:
@@ -153,6 +146,8 @@ def scan_project(
     seen_ids: set[str] = set()
 
     def add_route(path: str, name: str | None = None, rid: str | None = None) -> RouteConfig | None:
+        if config.max_pages is not None and len(routes) >= config.max_pages:
+            return None
         if not path.startswith("/"):
             return None
         if len(path) > 1 and path.endswith("/"):
@@ -174,15 +169,12 @@ def scan_project(
     for r in config.routes:
         add_route(r.path, r.name, r.id)
     # augment with local source route discovery (helps big apps / SPAs)
-    try:
-        for r in discover_routes_from_source(config.project_dir, limit=max(config.max_pages, 60)):
+    remaining = None if config.max_pages is None else max(0, config.max_pages - len(routes))
+    if remaining != 0:
+        for r in discover_routes_from_source(config.project_dir, limit=remaining):
             add_route(r.path, r.name, r.id)
-    except Exception:
-        pass
     if not routes:
         add_route("/", "Home", "home")
-
-    max_pages = max(config.max_pages, len(routes))
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -190,11 +182,14 @@ def scan_project(
             # discovery pass (desktop context)
             discovered_link_map: dict[str, list[str]] = {}
             if config.discover:
-                context = browser.new_context(viewport={"width": VIEWPORTS["desktop"]["width"], "height": VIEWPORTS["desktop"]["height"]})
+                context = browser.new_context(
+                    viewport={"width": VIEWPORTS["desktop"]["width"], "height": VIEWPORTS["desktop"]["height"]},
+                    storage_state=storage_state,
+                )
                 page = context.new_page()
                 page.set_default_timeout(timeout_ms)
                 i = 0
-                while i < len(routes) and len(routes) <= max_pages:
+                while i < len(routes):
                     route = routes[i]
                     url = config.resolve_url(route.path)
                     try:
@@ -203,7 +198,7 @@ def scan_project(
                         links = _collect_links(page, config.base_url)
                         discovered_link_map[route.id] = links
                         for lp in links:
-                            if len(routes) >= max_pages:
+                            if config.max_pages is not None and len(routes) >= config.max_pages:
                                 break
                             add_route(lp)
                     except Exception:
@@ -220,7 +215,10 @@ def scan_project(
             done = 0
             for vp_name in selected:
                 vp = VIEWPORTS[vp_name]
-                context = browser.new_context(viewport={"width": vp["width"], "height": vp["height"]})
+                context = browser.new_context(
+                    viewport={"width": vp["width"], "height": vp["height"]},
+                    storage_state=storage_state,
+                )
                 page = context.new_page()
                 page.set_default_timeout(timeout_ms)
                 for route in routes:
@@ -247,7 +245,7 @@ def scan_project(
                         except Exception:
                             content_height = 0
 
-                        page.screenshot(path=str(shot_path), full_page=True)
+                        page.screenshot(path=str(shot_path), full_page=True, timeout=timeout_ms, animations="disabled")
 
                         err = http_error
                         if not err and isinstance(content_height, (int, float)) and content_height < 20:

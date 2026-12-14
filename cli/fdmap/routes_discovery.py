@@ -33,7 +33,7 @@ def _clean_path(raw: str) -> str | None:
     return p or "/"
 
 
-def discover_routes_from_source(project_dir: Path, limit: int = 120) -> list[RouteConfig]:
+def discover_routes_from_source(project_dir: Path, limit: int | None = None) -> list[RouteConfig]:
     roots = [project_dir / "src", project_dir / "app", project_dir / "pages"]
     files: list[Path] = []
     for root in roots:
@@ -61,7 +61,7 @@ def discover_routes_from_source(project_dir: Path, limit: int = 120) -> list[Rou
             seen.add(p)
             rid = _slugify(p)
             out.append(RouteConfig(id=rid, path=p, name=_name_from_path(p)))
-            if len(out) >= limit:
+            if limit is not None and len(out) >= limit:
                 return out
     # ensure home first if present
     out.sort(key=lambda r: (0 if r.path == "/" else 1, r.path.count("/"), r.path))
